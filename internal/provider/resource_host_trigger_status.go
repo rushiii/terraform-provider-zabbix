@@ -110,6 +110,10 @@ func (r *hostTriggerStatusResource) Create(ctx context.Context, req resource.Cre
 }
 
 func (r *hostTriggerStatusResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state hostTriggerStatusResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {

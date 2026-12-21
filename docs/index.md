@@ -15,6 +15,7 @@ from Terraform/OpenTofu.
 - `zabbix_host`
 - `zabbix_host_group`
 - `zabbix_template`
+- `zabbix_template_group` (Zabbix 6.2+)
 - `zabbix_trigger`
 - `zabbix_item`
 - `zabbix_action`
@@ -24,6 +25,7 @@ from Terraform/OpenTofu.
 ## Data sources
 
 - `zabbix_host`: looks up an existing host by name.
+- `zabbix_template_group`: looks up a template group by name.
 - `zabbix_user_group`: looks up a user group by name.
 
 ## Example Usage
@@ -33,7 +35,7 @@ terraform {
   required_providers {
     zabbix = {
       source  = "rushiii/zabbix"
-      version = "1.4.1"
+      version = "1.5.0"
     }
   }
 }
@@ -73,7 +75,8 @@ To make one apply work every time:
   configuration need `depends_on = [zabbix_host_group.x]`: a string does not create a
   dependency. Names of objects that already exist in Zabbix need nothing.
 - **Templates** must be in template groups (`host_group_ids` of `zabbix_template` are
-  template group IDs on Zabbix 6.2+, e.g. `"1"` for "Templates").
+  template group IDs on Zabbix 6.2+): `zabbix_template_group`, or `data.zabbix_template_group`
+  for an existing one such as "Templates".
 
 The provider retries a request when Zabbix reports a transient database error caused by
 concurrent requests, so the default parallelism of OpenTofu can be kept.

@@ -160,3 +160,38 @@ func TestMayHaveElements(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanInterfacePorts(t *testing.T) {
+	iface := func(typ int64, port types.String) hostInterfaceModel {
+		return hostInterfaceModel{Type: types.Int64Value(typ), Port: port}
+	}
+	null := types.StringNull()
+	cfg := []hostInterfaceModel{iface(2, null), iface(3, null), iface(1, types.StringValue("2050")), iface(4, null)}
+	plan := []hostInterfaceModel{iface(2, types.StringUnknown()), iface(3, types.StringUnknown()), iface(1, types.StringValue("2050")), iface(4, types.StringUnknown())}
+	// The SNMP interface already exists with port 10050 (created by an older version): kept.
+	state := []hostInterfaceModel{iface(2, types.StringValue("10050"))}
+	planInterfacePorts(cfg, plan, state)
+	for i, want := range []string{"10050", "623", "2050", "12345"} {
+		if plan[i].Port.ValueString() != want {
+			t.Errorf("interface %d: port = %s, want %s", i, plan[i].Port, want)
+		}
+	}
+	// New SNMP interface: 161.
+	plan = []hostInterfaceModel{iface(2, types.StringUnknown())}
+	planInterfacePorts(cfg[:1], plan, nil)
+	if plan[0].Port.ValueString() != "161" {
+		t.Errorf("new SNMP interface port = %s, want 161", plan[0].Port)
+	}
+}
+
+func TestConfigKnown(t *testing.T) {
+	cfg := providerModel{URL: types.StringValue("u"), APIToken: types.StringNull(), Username: types.StringValue("a"),
+		Password: types.StringValue("p"), TimeoutSeconds: types.Int64Null(), InsecureSkipTLS: types.BoolNull()}
+	if !configKnown(cfg) {
+		t.Fatal("known configuration reported unknown")
+	}
+	cfg.Password = types.StringUnknown()
+	if configKnown(cfg) {
+		t.Fatal("unknown password not detected")
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -328,12 +327,6 @@ func isSessionError(err error) bool {
 }
 
 func (c *Client) doCall(ctx context.Context, method string, params interface{}, withAuth bool, out interface{}) error {
-	if method == "host.create" || method == "host.update" {
-		if b, err := json.Marshal(params); err == nil {
-			log.Printf("zabbix client debug: %s params=%s", method, string(b))
-		}
-	}
-
 	requestBody := rpcRequest{
 		JSONRPC: "2.0",
 		Method:  method,
@@ -608,34 +601,53 @@ func interfacesForHostCreate(ifaces []HostInterface) []map[string]any {
 	return out
 }
 
-// interfacesForHostUpdate builds the interfaces payload for host.update: same as create but with
-// interfaceid set for existing interfaces (type,main) so the API updates in place and applies details.
-// When several interfaces share the same type and main flag, existing IDs are given out in order, so
-// no ID is used twice.
-func interfacesForHostUpdate(ifaces []HostInterface, currentByTypeMain map[string][]string) []map[string]any {
-	available := make(map[string][]string, len(currentByTypeMain))
-	for k, ids := range currentByTypeMain {
-		available[k] = append([]string(nil), ids...)
+// interfacesForHostUpdate builds the interfaces payload for host.update: same as create, with the
+// interfaceid of the existing interface each one corresponds to, so that Zabbix updates it in
+// place (items linked to it stay linked) instead of deleting and recreating it. An interface is
+// matched, in this order, to an existing one of the same type with the same address and port,
+// then the same main flag, then any one of the same type. No existing ID is used twice.
+func interfacesForHostUpdate(ifaces []HostInterface, current []HostInterface) []map[string]any {
+	used := make([]bool, len(current))
+	ids := make([]string, len(ifaces))
+	matchers := []func(want, have HostInterface) bool{
+		func(want, have HostInterface) bool {
+			return want.IP == have.IP && want.DNS == have.DNS && want.Port == have.Port
+		},
+		func(want, have HostInterface) bool { return want.Main == have.Main },
+		func(want, have HostInterface) bool { return true },
 	}
+	for _, match := range matchers {
+		for i, want := range ifaces {
+			if ids[i] != "" {
+				continue
+			}
+			for j, have := range current {
+				if !used[j] && have.Type == want.Type && match(want, have) {
+					ids[i] = have.InterfaceID
+					used[j] = true
+					break
+				}
+			}
+		}
+	}
+
 	out := make([]map[string]any, 0, len(ifaces))
-	for _, i := range ifaces {
+	for i, iface := range ifaces {
 		m := map[string]any{
-			"type":  i.Type,
-			"main":  i.Main,
-			"useip": i.UseIP,
-			"ip":    i.IP,
-			"dns":   i.DNS,
-			"port":  i.Port,
+			"type":  iface.Type,
+			"main":  iface.Main,
+			"useip": iface.UseIP,
+			"ip":    iface.IP,
+			"dns":   iface.DNS,
+			"port":  iface.Port,
 		}
-		key := fmt.Sprintf("%d,%d", i.Type, i.Main)
-		if ids := available[key]; len(ids) > 0 {
-			m["interfaceid"] = ids[0]
-			available[key] = ids[1:]
+		if ids[i] != "" {
+			m["interfaceid"] = ids[i]
 		}
-		if i.Type == 2 && i.Details != nil {
+		if iface.Type == 2 && iface.Details != nil {
 			m["details"] = map[string]any{
-				"version":   int(i.Details.Version),
-				"community": i.Details.Community,
+				"version":   int(iface.Details.Version),
+				"community": iface.Details.Community,
 				"bulk":      1,
 			}
 		}
@@ -721,11 +733,6 @@ func (c *Client) HostUpdate(ctx context.Context, hostID string, req HostUpdateRe
 	if err != nil {
 		return fmt.Errorf("host.get (interfaces): %w", err)
 	}
-	currentByTypeMain := make(map[string][]string)
-	for _, iface := range curHost.Interfaces {
-		key := fmt.Sprintf("%d,%d", iface.Type, iface.Main)
-		currentByTypeMain[key] = append(currentByTypeMain[key], iface.InterfaceID)
-	}
 
 	groups := make([]map[string]string, 0, len(req.GroupIDs))
 	for _, g := range req.GroupIDs {
@@ -742,7 +749,7 @@ func (c *Client) HostUpdate(ctx context.Context, hostID string, req HostUpdateRe
 		"host":       req.Host,
 		"status":     strconv.Itoa(req.Status),
 		"groups":     groups,
-		"interfaces": interfacesForHostUpdate(req.Interfaces, currentByTypeMain),
+		"interfaces": interfacesForHostUpdate(req.Interfaces, curHost.Interfaces),
 	}
 	// nil leaves the host's tags unchanged; an empty list removes them all.
 	if req.Tags != nil {
@@ -897,6 +904,85 @@ func (c *Client) HostGetByName(ctx context.Context, name string) (*Host, error) 
 		}
 	}
 	return nil, fmt.Errorf("host %q not found: %w", name, ErrNotFound)
+}
+
+// --- Template groups (Zabbix 6.2+) ---
+
+// requireTemplateGroups returns an error on Zabbix versions without template groups (before 6.2,
+// templates are put in host groups).
+func (c *Client) requireTemplateGroups(ctx context.Context) error {
+	separate, err := c.hasSeparateGroupTypes(ctx)
+	if err != nil {
+		return err
+	}
+	if !separate {
+		v, _ := c.Version(ctx)
+		return fmt.Errorf("template groups need Zabbix 6.2 or later (server is %d.%d): use host groups for templates", v.Major, v.Minor)
+	}
+	return nil
+}
+
+func (c *Client) TemplateGroupCreate(ctx context.Context, name string) (string, error) {
+	if err := c.requireTemplateGroups(ctx); err != nil {
+		return "", err
+	}
+	var result struct {
+		GroupIDs []string `json:"groupids"`
+	}
+	if err := c.callAuth(ctx, "templategroup.create", map[string]string{"name": name}, &result); err != nil {
+		return "", err
+	}
+	if len(result.GroupIDs) == 0 {
+		return "", errors.New("templategroup.create returned no groupid")
+	}
+	return result.GroupIDs[0], nil
+}
+
+func (c *Client) templateGroupGet(ctx context.Context, filter map[string]any) ([]HostGroup, error) {
+	if err := c.requireTemplateGroups(ctx); err != nil {
+		return nil, err
+	}
+	params := map[string]any{"output": []string{"groupid", "name"}}
+	for k, v := range filter {
+		params[k] = v
+	}
+	var groups []HostGroup
+	if err := c.callAuth(ctx, "templategroup.get", params, &groups); err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+func (c *Client) TemplateGroupGetByID(ctx context.Context, id string) (*HostGroup, error) {
+	groups, err := c.templateGroupGet(ctx, map[string]any{"groupids": []string{id}})
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) == 0 {
+		return nil, ErrNotFound
+	}
+	return &groups[0], nil
+}
+
+func (c *Client) TemplateGroupGetByName(ctx context.Context, name string) (*HostGroup, error) {
+	groups, err := c.templateGroupGet(ctx, map[string]any{"filter": map[string]any{"name": []string{name}}})
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) == 0 {
+		return nil, fmt.Errorf("template group %q not found: %w", name, ErrNotFound)
+	}
+	return &groups[0], nil
+}
+
+func (c *Client) TemplateGroupUpdate(ctx context.Context, id, name string) error {
+	var ignored any
+	return c.callAuth(ctx, "templategroup.update", map[string]string{"groupid": id, "name": name}, &ignored)
+}
+
+func (c *Client) TemplateGroupDelete(ctx context.Context, id string) error {
+	var ignored any
+	return c.callAuth(ctx, "templategroup.delete", []string{id}, &ignored)
 }
 
 func (c *Client) HostGroupUpdate(ctx context.Context, id, name string) error {
@@ -1235,24 +1321,87 @@ const (
 	ItemTypeZabbixAgent = 0
 	ItemTypeTrapper     = 2
 	ItemTypeSNMPAgent   = 20
+	ItemTypeIPMI        = 12
+	ItemTypeJMX         = 16
+	ItemTypeSNMPTrap    = 17
+	ItemTypeDependent   = 18
 )
 
-func (c *Client) getSNMPInterfaceIDForItem(ctx context.Context, hostID string) (string, error) {
+// ItemDefaultDelay returns the update interval used when none is configured: "0" for the item
+// types that have none (trapper, SNMP trap, dependent), "10m" otherwise.
+func ItemDefaultDelay(itemType int) string {
+	switch itemType {
+	case ItemTypeTrapper, ItemTypeSNMPTrap, ItemTypeDependent:
+		return "0"
+	}
+	return "10m"
+}
+
+// ItemDefaultTrends returns the trends period used when none is configured: Zabbix keeps
+// trends only for numeric values (float 0, unsigned 3), "0" is required for the others.
+func ItemDefaultTrends(valueType int) string {
+	if valueType == 0 || valueType == 3 {
+		return "365d"
+	}
+	return "0"
+}
+
+// itemInterfaceTypes maps the item types that require a host interface to the interface type
+// they use (Zabbix agent, SNMP, IPMI, JMX). Other item types need no interface, or accept any.
+var itemInterfaceTypes = map[int]int{
+	ItemTypeZabbixAgent: HostInterfaceAgent,
+	ItemTypeIPMI:        HostInterfaceIPMI,
+	ItemTypeJMX:         HostInterfaceJMX,
+	ItemTypeSNMPTrap:    HostInterfaceSNMP,
+	ItemTypeSNMPAgent:   HostInterfaceSNMP,
+}
+
+// interfaceIDForItem returns the interface an item of the given type must use on a host: the
+// main interface of the matching type (any of that type otherwise). It returns "" when the item
+// type needs no interface, and "0" for templates, which have no interfaces.
+func (c *Client) interfaceIDForItem(ctx context.Context, hostID string, itemType int) (string, error) {
+	ifaceType, ok := itemInterfaceTypes[itemType]
+	if !ok {
+		return "", nil
+	}
 	host, err := c.HostGetByID(ctx, hostID)
 	if err != nil {
 		if IsNotFound(err) {
-			// It's a template (templates are not returned by host.get) - no interface needed.
+			// A template: host.get does not return templates, and their items have no interface.
 			return "0", nil
 		}
 		return "", err
 	}
+	found := ""
 	for _, iface := range host.Interfaces {
-		if iface.Type == HostInterfaceSNMP {
+		if iface.Type != ifaceType {
+			continue
+		}
+		if iface.Main == 1 {
 			return iface.InterfaceID, nil
 		}
+		if found == "" {
+			found = iface.InterfaceID
+		}
 	}
-	// Host exists but has no SNMP interface - use "0".
-	return "0", nil
+	if found == "" {
+		return "", fmt.Errorf("host %s has no %s interface, which items of type %d need", hostID, interfaceTypeName(ifaceType), itemType)
+	}
+	return found, nil
+}
+
+func interfaceTypeName(t int) string {
+	switch t {
+	case HostInterfaceAgent:
+		return "Zabbix agent"
+	case HostInterfaceSNMP:
+		return "SNMP"
+	case HostInterfaceIPMI:
+		return "IPMI"
+	case HostInterfaceJMX:
+		return "JMX"
+	}
+	return strconv.Itoa(t)
 }
 
 // itemDelayParam builds the item "delay": the update interval followed by the flexible and
@@ -1304,36 +1453,43 @@ func isTimePeriod(s string) bool {
 	return true
 }
 
-func (c *Client) ItemCreate(ctx context.Context, req ItemCreateRequest) (string, error) {
-	delayParam := itemDelayParam(req.Delay, req.DelayFlex)
+// itemParams builds the item.create / item.update parameters shared by both methods.
+func (c *Client) itemParams(ctx context.Context, req ItemCreateRequest) (map[string]any, error) {
 	params := map[string]any{
-		"hostid":     req.HostID,
 		"name":       req.Name,
 		"key_":       req.Key,
 		"type":       req.Type,
 		"value_type": req.ValueType,
-		"delay":      delayParam,
-		"history":   req.History,
-		"trends":    req.Trends,
-		"status":    strconv.Itoa(boolToStatus(req.Enabled)),
+		"delay":      itemDelayParam(req.Delay, req.DelayFlex),
+		"history":    req.History,
+		"trends":     req.Trends,
+		// Always sent, so that removing units clears them.
+		"units":  req.Units,
+		"status": strconv.Itoa(boolToStatus(req.Enabled)),
 	}
-	if req.Units != "" {
-		params["units"] = req.Units
-	}
-	// SNMP agent (type 20 in Zabbix 6.4+): send snmp_oid and interfaceid.
-	// interfaceid is "0" for templates (no interface), or the real SNMP interface ID for hosts.
 	if req.Type == ItemTypeSNMPAgent {
 		snmpOID := strings.TrimSpace(req.SNMPOid)
 		if snmpOID == "" {
-			return "", errors.New("snmp_oid is required for SNMP agent items (type 20)")
+			return nil, errors.New("snmp_oid is required for SNMP agent items (type 20)")
 		}
 		params["snmp_oid"] = snmpOID
-		interfaceID, err := c.getSNMPInterfaceIDForItem(ctx, req.HostID)
-		if err != nil {
-			return "", fmt.Errorf("could not resolve SNMP interface: %w", err)
-		}
+	}
+	interfaceID, err := c.interfaceIDForItem(ctx, req.HostID, req.Type)
+	if err != nil {
+		return nil, fmt.Errorf("could not resolve the item interface: %w", err)
+	}
+	if interfaceID != "" {
 		params["interfaceid"] = interfaceID
 	}
+	return params, nil
+}
+
+func (c *Client) ItemCreate(ctx context.Context, req ItemCreateRequest) (string, error) {
+	params, err := c.itemParams(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	params["hostid"] = req.HostID
 	var result struct {
 		ItemIDs []string `json:"itemids"`
 	}
@@ -1362,34 +1518,11 @@ func (c *Client) ItemGetByID(ctx context.Context, id string) (*Item, error) {
 }
 
 func (c *Client) ItemUpdate(ctx context.Context, itemID string, req ItemCreateRequest) error {
-	delayParam := itemDelayParam(req.Delay, req.DelayFlex)
-	params := map[string]any{
-		"itemid":     itemID,
-		"name":       req.Name,
-		"key_":       req.Key,
-		"type":       req.Type,
-		"value_type": req.ValueType,
-		"delay":      delayParam,
-		"history":    req.History,
-		"trends":     req.Trends,
-		"status":    strconv.Itoa(boolToStatus(req.Enabled)),
+	params, err := c.itemParams(ctx, req)
+	if err != nil {
+		return err
 	}
-	if req.Units != "" {
-		params["units"] = req.Units
-	}
-	// SNMP agent (type 20 in Zabbix 6.4+): send snmp_oid and interfaceid.
-	if req.Type == ItemTypeSNMPAgent {
-		snmpOID := strings.TrimSpace(req.SNMPOid)
-		if snmpOID == "" {
-			return errors.New("snmp_oid is required for SNMP agent items (type 20)")
-		}
-		params["snmp_oid"] = snmpOID
-		interfaceID, err := c.getSNMPInterfaceIDForItem(ctx, req.HostID)
-		if err != nil {
-			return fmt.Errorf("could not resolve SNMP interface: %w", err)
-		}
-		params["interfaceid"] = interfaceID
-	}
+	params["itemid"] = itemID
 	var ignored any
 	return c.callAuth(ctx, "item.update", params, &ignored)
 }
@@ -1491,7 +1624,7 @@ type ActionCreateRequest struct {
 // Conditions: one per host group (conditiontype 0) and one per trigger name pattern
 // (conditiontype 3, "contains"). With more than one condition they are combined with OR
 // (evaltype 2): the action fires for any host in one of the groups, or for any trigger whose
-// name matches one of the patterns.
+// name matches one of the patterns. Without conditions, it fires for every trigger problem.
 //
 // The message is sent to the user groups and users with the configured subject and message
 // (default_msg 0), not the media type defaults.
@@ -1509,11 +1642,11 @@ func actionParams(req ActionCreateRequest) map[string]any {
 		}
 		conditions = append(conditions, map[string]any{"conditiontype": 3, "operator": 2, "value": pat})
 	}
-	if len(conditions) == 0 {
-		conditions = []map[string]any{{"conditiontype": 3, "operator": 2, "value": ""}}
-	}
-	evaltype := 1 // a single condition
-	if len(conditions) > 1 {
+	// No condition: the action applies to every trigger problem.
+	evaltype := 0
+	if len(conditions) == 1 {
+		evaltype = 1
+	} else if len(conditions) > 1 {
 		evaltype = 2 // OR between all conditions
 	}
 	opmessageGrp := make([]map[string]string, 0, len(req.UserGroupIDs))
@@ -1745,7 +1878,8 @@ type UserCreateRequest struct {
 	Password   string
 	UserGrpIDs []string // must contain at least one group
 	RoleID     string   // "1"=User, "2"=Admin, "3"=Super admin
-	Email      string   // if set, add Email media (mediatypeid 1) with this sendto
+	Email      string   // if set, the user's medias are replaced by one Email media (mediatypeid 1)
+	ClearEmail bool     // update only: remove the user's medias (the email was removed from the configuration)
 }
 
 func (c *Client) UserCreate(ctx context.Context, req UserCreateRequest) (string, error) {
@@ -1865,6 +1999,8 @@ func (c *Client) UserUpdate(ctx context.Context, userID string, req UserCreateRe
 				"period":      "1-7,00:00-24:00",
 			},
 		}
+	} else if req.ClearEmail {
+		params["medias"] = []any{}
 	}
 	var ignored any
 	return c.callAuth(ctx, "user.update", params, &ignored)

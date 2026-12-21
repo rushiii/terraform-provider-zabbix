@@ -61,6 +61,10 @@ func (d *userGroupDataSource) Configure(_ context.Context, req datasource.Config
 }
 
 func (d *userGroupDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	if d.client == nil {
+		resp.Diagnostics.AddError("Provider not configured", providerNotConfigured)
+		return
+	}
 	var config userGroupDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {

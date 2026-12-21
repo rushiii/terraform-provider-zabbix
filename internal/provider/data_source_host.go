@@ -80,6 +80,10 @@ func (d *hostDataSource) Configure(_ context.Context, req datasource.ConfigureRe
 }
 
 func (d *hostDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	if d.client == nil {
+		resp.Diagnostics.AddError("Provider not configured", providerNotConfigured)
+		return
+	}
 	var config hostDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {

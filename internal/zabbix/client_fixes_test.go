@@ -121,12 +121,16 @@ func TestSessionErrorWithTokenIsReturned(t *testing.T) {
 
 // Several interfaces with the same type and main flag must not share an existing interface ID.
 func TestInterfacesForHostUpdateDistinctIDs(t *testing.T) {
-	current := map[string][]string{"1,0": {"11", "12"}, "1,1": {"10"}}
+	current := []HostInterface{
+		{InterfaceID: "10", Type: 1, Main: 1, IP: "10.0.0.1", Port: "10050"},
+		{InterfaceID: "11", Type: 1, Main: 0, IP: "10.0.0.2", Port: "10050"},
+		{InterfaceID: "12", Type: 1, Main: 0, IP: "10.0.0.3", Port: "10050"},
+	}
 	ifaces := []HostInterface{
-		{Type: 1, Main: 1, IP: "10.0.0.1"},
-		{Type: 1, Main: 0, IP: "10.0.0.2"},
-		{Type: 1, Main: 0, IP: "10.0.0.3"},
-		{Type: 1, Main: 0, IP: "10.0.0.4"}, // new interface
+		{Type: 1, Main: 1, IP: "10.0.0.1", Port: "10050"},
+		{Type: 1, Main: 0, IP: "10.0.0.9", Port: "10050"}, // address changed: takes a free ID
+		{Type: 1, Main: 0, IP: "10.0.0.3", Port: "10050"},
+		{Type: 1, Main: 0, IP: "10.0.0.4", Port: "10050"}, // new interface
 	}
 	out := interfacesForHostUpdate(ifaces, current)
 	want := []any{"10", "11", "12", nil}
@@ -135,8 +139,25 @@ func TestInterfacesForHostUpdateDistinctIDs(t *testing.T) {
 			t.Errorf("interface %d: interfaceid = %v, want %v", i, got, want[i])
 		}
 	}
-	if len(current["1,0"]) != 2 {
-		t.Error("input map must not be modified")
+}
+
+// Swapping the main flag between two interfaces keeps each interface ID with its address, so
+// items linked to an interface stay linked to the same address.
+func TestInterfacesForHostUpdateMainSwap(t *testing.T) {
+	current := []HostInterface{
+		{InterfaceID: "10", Type: 1, Main: 1, IP: "10.0.0.1", Port: "10050"},
+		{InterfaceID: "11", Type: 1, Main: 0, IP: "10.0.0.2", Port: "10050"},
+	}
+	ifaces := []HostInterface{
+		{Type: 1, Main: 0, IP: "10.0.0.1", Port: "10050"},
+		{Type: 1, Main: 1, IP: "10.0.0.2", Port: "10050"},
+	}
+	out := interfacesForHostUpdate(ifaces, current)
+	if out[0]["interfaceid"] != "10" || out[1]["interfaceid"] != "11" {
+		t.Fatalf("interface IDs = %v, %v; want 10, 11", out[0]["interfaceid"], out[1]["interfaceid"])
+	}
+	if out[0]["main"] != 0 || out[1]["main"] != 1 {
+		t.Fatalf("main flags not swapped: %v", out)
 	}
 }
 
@@ -306,5 +327,108 @@ func TestTransientDBErrorRetried(t *testing.T) {
 	creates = -10
 	if _, err := c.TemplateCreate(context.Background(), "t", "t", []string{"1"}, nil); err == nil || creates != -6 {
 		t.Fatalf("expected failure after %d attempts, err=%v creates=%d", len(dbRetryDelays)+1, err, creates)
+	}
+}
+
+func TestItemDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		itemType int
+		want     string
+	}{{0, "10m"}, {7, "10m"}, {20, "10m"}, {2, "0"}, {17, "0"}, {18, "0"}} {
+		if got := ItemDefaultDelay(tc.itemType); got != tc.want {
+			t.Errorf("ItemDefaultDelay(%d) = %q, want %q", tc.itemType, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		valueType int
+		want      string
+	}{{0, "365d"}, {3, "365d"}, {1, "0"}, {2, "0"}, {4, "0"}} {
+		if got := ItemDefaultTrends(tc.valueType); got != tc.want {
+			t.Errorf("ItemDefaultTrends(%d) = %q, want %q", tc.valueType, got, tc.want)
+		}
+	}
+}
+
+// Items get the interface matching their type (main one first); templates get "0".
+func TestItemInterface(t *testing.T) {
+	srv, rec := newScriptedServer(t, func(call recordedCall) (any, string) {
+		switch call.Method {
+		case "host.get":
+			if ids, _ := call.Params["hostids"].([]any); len(ids) == 1 && ids[0] == "20" {
+				return []any{}, "" // a template
+			}
+			return []any{map[string]any{"hostid": "10", "host": "h", "interfaces": []any{
+				map[string]any{"interfaceid": "1", "type": "1", "main": "0"},
+				map[string]any{"interfaceid": "2", "type": "1", "main": "1"},
+				map[string]any{"interfaceid": "3", "type": "2", "main": "1"},
+			}}}, ""
+		case "item.create":
+			return map[string]any{"itemids": []string{"99"}}, ""
+		}
+		return map[string]any{}, ""
+	})
+	c := newTestClient(t, srv.URL, Auth{Method: AuthToken, Token: "t"})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		hostID string
+		typ    int
+		want   any // nil: no interfaceid sent
+	}{
+		{"agent item on host: main agent interface", "10", 0, "2"},
+		{"SNMP item on host", "10", 20, "3"},
+		{"trapper: no interface", "10", 2, nil},
+		{"agent item on template", "20", 0, "0"},
+	} {
+		req := ItemCreateRequest{HostID: tc.hostID, Name: "i", Key: "k", Type: tc.typ, ValueType: 3, SNMPOid: "1.3.6", Delay: "1m"}
+		if _, err := c.ItemCreate(ctx, req); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got, ok := rec.last("item.create").Params["interfaceid"]
+		if (tc.want == nil && ok) || (tc.want != nil && got != tc.want) {
+			t.Errorf("%s: interfaceid = %v, want %v", tc.name, got, tc.want)
+		}
+		if _, ok := rec.last("item.create").Params["units"]; !ok {
+			t.Errorf("%s: units not sent", tc.name)
+		}
+	}
+	// IPMI item on a host without IPMI interface: clear error.
+	if _, err := c.ItemCreate(ctx, ItemCreateRequest{HostID: "10", Type: 12, Delay: "1m"}); err == nil || !strings.Contains(err.Error(), "no IPMI interface") {
+		t.Fatalf("expected a missing IPMI interface error, got %v", err)
+	}
+}
+
+// An action without conditions sends an empty condition list.
+func TestActionParamsNoCondition(t *testing.T) {
+	p := actionParams(ActionCreateRequest{Name: "a", UserGroupIDs: []string{"7"}, Subject: "s", Message: "m"})
+	filter := p["filter"].(map[string]any)
+	if filter["evaltype"] != 0 || len(filter["conditions"].([]map[string]any)) != 0 {
+		t.Fatalf("filter = %v, want no condition", filter)
+	}
+}
+
+// Removing the email of a user sends an empty media list; leaving it unset sends none.
+func TestUserUpdateEmail(t *testing.T) {
+	srv, rec := newScriptedServer(t, func(call recordedCall) (any, string) { return map[string]any{}, "" })
+	c := newTestClient(t, srv.URL, Auth{Method: AuthToken, Token: "t"})
+	for _, tc := range []struct {
+		name string
+		req  UserCreateRequest
+		want int // -1: medias not sent
+	}{
+		{"unset", UserCreateRequest{Username: "u"}, -1},
+		{"set", UserCreateRequest{Username: "u", Email: "a@example.fr"}, 1},
+		{"removed", UserCreateRequest{Username: "u", ClearEmail: true}, 0},
+	} {
+		if err := c.UserUpdate(context.Background(), "5", tc.req); err != nil {
+			t.Fatal(err)
+		}
+		medias, ok := rec.last("user.update").Params["medias"]
+		switch {
+		case tc.want == -1 && ok:
+			t.Errorf("%s: medias sent: %v", tc.name, medias)
+		case tc.want >= 0 && (!ok || len(medias.([]any)) != tc.want):
+			t.Errorf("%s: medias = %v, want %d", tc.name, medias, tc.want)
+		}
 	}
 }

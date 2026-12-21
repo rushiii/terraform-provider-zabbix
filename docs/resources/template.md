@@ -12,13 +12,15 @@ Manages a Zabbix template.
 ## Example Usage
 
 ```terraform
+resource "zabbix_template_group" "custom" {
+  name = "Templates/Custom"
+}
+
 resource "zabbix_template" "custom_icmp" {
   host = "Template Custom ICMP"
   name = "Template Custom ICMP"
 
-  host_group_ids = [
-    "2",
-  ]
+  host_group_ids = [zabbix_template_group.custom.id]
 }
 ```
 
@@ -27,7 +29,7 @@ resource "zabbix_template" "custom_icmp" {
 ### Required
 
 - `host` (String) Internal template name (Zabbix `host` field).
-- `host_group_ids` (Set of String) IDs of host groups to attach to the template.
+- `host_group_ids` (Set of String) IDs of the groups of the template: **template groups** on Zabbix 6.2 and later (`zabbix_template_group`, or `data.zabbix_template_group` for an existing one such as "Templates"), host groups before 6.2.
 
 ### Optional
 
@@ -38,7 +40,8 @@ resource "zabbix_template" "custom_icmp" {
 ## Behavior
 
 - If `name` is omitted or empty, it defaults to the same value as `host`.
-- `host_group_ids` must be existing IDs in Zabbix.
+- `host_group_ids` must be existing IDs in Zabbix. On Zabbix 6.2+, a host group ID (from
+  `zabbix_host_group`) is refused with `object does not exist`: use a template group.
 
 ## Import
 

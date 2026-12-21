@@ -104,6 +104,10 @@ func (r *userGroupResource) Create(ctx context.Context, req resource.CreateReque
 }
 
 func (r *userGroupResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state userGroupResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -118,7 +122,23 @@ func (r *userGroupResource) Read(ctx context.Context, req resource.ReadRequest, 
 		resp.Diagnostics.AddError("usergroup.get error", err.Error())
 		return
 	}
+	// Read permissions are refreshed when managed (configured) or on import, so that changes
+	// made in the Zabbix UI show up as a diff.
+	importing := state.Name.IsNull()
 	state.Name = types.StringValue(grp.Name)
+	if !state.HostGroupReadIDs.IsNull() || importing {
+		readIDs := make([]string, 0, len(grp.Rights))
+		for _, right := range grp.Rights {
+			if right.Permission == zabbix.UsergroupPermissionRead {
+				readIDs = append(readIDs, right.ID)
+			}
+		}
+		if importing && len(readIDs) == 0 {
+			state.HostGroupReadIDs = types.SetNull(types.StringType)
+		} else {
+			state.HostGroupReadIDs = stringSetValue(ctx, readIDs)
+		}
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -136,6 +156,9 @@ func (r *userGroupResource) Update(ctx context.Context, req resource.UpdateReque
 		if readIDs == nil {
 			readIDs = []string{}
 		}
+	} else if !state.HostGroupReadIDs.IsNull() {
+		// Removed from the configuration: remove the permissions in Zabbix too.
+		readIDs = []string{}
 	}
 	if err := r.client.UserGroupUpdate(ctx, state.ID.ValueString(), plan.Name.ValueString(), readIDs); err != nil {
 		resp.Diagnostics.AddError("usergroup.update error", err.Error())
