@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1
+
+### Bug fixes
+
+- `zabbix_host`: importing a host whose visible name equals its technical name (the default in
+  Zabbix) no longer shows a change on `visible_name` in the first plan. `visible_name` is now
+  optional and computed: when it is not set, it holds the name Zabbix shows. After an import,
+  the plan is empty whether `visible_name` is set to the technical name, to another name, or
+  not set.
+
 ## 1.4.0
 
 ### New

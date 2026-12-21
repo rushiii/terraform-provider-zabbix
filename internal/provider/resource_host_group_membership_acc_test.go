@@ -25,8 +25,13 @@ func testAccCreateExternalHost(t *testing.T, name, visibleName string) {
 		"interfaces": []map[string]any{{"type": 1, "main": 1, "useip": 1, "ip": "10.0.0.1", "dns": "", "port": "10050"}},
 	}, &res)
 	t.Cleanup(func() {
-		var ignored any
-		testAccAPI(t, "host.delete", res.HostIDs, &ignored)
+		// The host may already have been deleted by the test (e.g. imported, then destroyed).
+		var left []any
+		testAccAPI(t, "host.get", map[string]any{"hostids": res.HostIDs, "output": []string{"hostid"}}, &left)
+		if len(left) > 0 {
+			var ignored any
+			testAccAPI(t, "host.delete", res.HostIDs, &ignored)
+		}
 	})
 }
 

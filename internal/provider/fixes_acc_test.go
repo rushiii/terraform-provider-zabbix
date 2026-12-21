@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
@@ -96,6 +97,7 @@ resource "zabbix_host" "test" {
 }
 
 // A host without visible_name: no perpetual diff (Zabbix reports the technical name).
+// visible_name is computed when not set: it holds the name Zabbix shows (the technical name).
 func TestAccHost_noVisibleName(t *testing.T) {
 	host := "tf-acc-novis-" + acctest.RandString(8)
 	resource.Test(t, resource.TestCase{
@@ -104,14 +106,96 @@ func TestAccHost_noVisibleName(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccProviderConfig() + testAccHostBlock(host, "", ""),
-				Check:  resource.TestCheckNoResourceAttr("zabbix_host.test", "visible_name"),
+				Check:  resource.TestCheckResourceAttr("zabbix_host.test", "visible_name", host),
 			},
 			{
-				Config: testAccProviderConfig() + testAccHostBlock(host, `  visible_name = "Visible"`, ""),
+				// Renaming the technical name: the computed visible name is read back from Zabbix.
+				Config: testAccProviderConfig() + testAccHostBlock(host+"-b", "", ""),
+				Check: func(s *terraform.State) error {
+					h := testAccGetHost(t, host+"-b")
+					got := s.RootModule().Resources["zabbix_host.test"].Primary.Attributes["visible_name"]
+					if got != h.Name {
+						return fmt.Errorf("visible_name = %q in state, %q in Zabbix", got, h.Name)
+					}
+					return nil
+				},
+			},
+			{
+				Config: testAccProviderConfig() + testAccHostBlock(host+"-b", `  visible_name = "Visible"`, ""),
 				Check:  resource.TestCheckResourceAttr("zabbix_host.test", "visible_name", "Visible"),
+			},
+			{
+				ResourceName:      "zabbix_host.test",
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
+}
+
+// A host created outside Terraform, imported: the plan right after the import is empty, whether
+// visible_name is configured as the technical name, as another name, or not at all.
+func TestAccHost_importVisibleName(t *testing.T) {
+	s := acctest.RandString(8)
+	for i, tc := range []struct {
+		name          string
+		zabbixVisible string // visible name set in Zabbix ("" = none, Zabbix shows the technical name)
+		config        string // visible_name line of the configuration (%s = technical name)
+	}{
+		{"same as technical name", "", `  visible_name = "%s"`},
+		{"other visible name", "Visible name", `  visible_name = "Visible name"`},
+		{"not configured", "", ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := fmt.Sprintf("tf-acc-imp-%s-%d", s, i)
+			visible := host
+			if tc.zabbixVisible != "" {
+				visible = tc.zabbixVisible + " " + host
+				tc.config = strings.Replace(tc.config, tc.zabbixVisible, visible, 1)
+			}
+			line := tc.config
+			if strings.Contains(line, "%s") {
+				line = fmt.Sprintf(line, host)
+			}
+			cfg := testAccProviderConfig() + fmt.Sprintf(`
+resource "zabbix_host" "imported" {
+  name             = %q
+  host_group_names = ["Linux servers"]
+%s
+
+  interfaces {
+    type = 1
+    ip   = "10.0.0.1"
+  }
+}
+`, host, line)
+			resource.Test(t, resource.TestCase{
+				PreCheck: func() {
+					testAccPreCheck(t)
+					testAccCreateExternalHost(t, host, visible)
+				},
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config:             cfg,
+						ResourceName:       "zabbix_host.imported",
+						ImportState:        true,
+						ImportStatePersist: true,
+						ImportStateIdFunc: func(*terraform.State) (string, error) {
+							return testAccGetHost(t, host).HostID, nil
+						},
+					},
+					{
+						Config: cfg,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+						},
+						Check: resource.TestCheckResourceAttr("zabbix_host.imported", "visible_name", visible),
+					},
+				},
+			})
+		})
+	}
 }
 
 // Tags: unmanaged when not configured, managed when set, removed with {}.

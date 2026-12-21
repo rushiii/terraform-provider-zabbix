@@ -131,7 +131,7 @@ terraform {
   required_providers {
     zabbix = {
       source  = "rushiii/zabbix"
-      version = "1.4.0"
+      version = "1.4.1"
     }
   }
 }
