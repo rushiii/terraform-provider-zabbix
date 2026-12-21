@@ -85,7 +85,8 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 			"visible_name": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "Visible name (`name`) in Zabbix.",
+				Computed:            true,
+				MarkdownDescription: "Visible name (`name`) in Zabbix. When not set, Zabbix shows the technical name, which is then stored here.",
 			},
 			"description": schema.StringAttribute{
 				Optional: true,
@@ -235,7 +236,25 @@ func (r *hostResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	}
 	plan.HostGroupIDs, plan.HostGroupNames = planLinks(ctx, cfg.HostGroupIDs, cfg.HostGroupNames, state.HostGroupIDs, state.HostGroupNames, creating)
 	plan.TemplateIDs, plan.TemplateNames = planLinks(ctx, cfg.TemplateIDs, cfg.TemplateNames, state.TemplateIDs, state.TemplateNames, creating)
+	// visible_name not configured: keep the visible name from the state while the technical
+	// name does not change; otherwise it is read back from Zabbix after apply.
+	if cfg.VisibleName.IsNull() {
+		if !creating && plan.Name.Equal(state.Name) && !state.VisibleName.IsNull() {
+			plan.VisibleName = state.VisibleName
+		} else {
+			plan.VisibleName = types.StringUnknown()
+		}
+	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+}
+
+// visibleName returns the visible name of a host as Zabbix shows it: the technical name when
+// no visible name is set.
+func visibleName(host *zabbix.Host) string {
+	if host.Name == "" {
+		return host.Host
+	}
+	return host.Name
 }
 
 // setLinksAfterApply reads the host back and stores the host group and template links,
@@ -248,12 +267,18 @@ func (r *hostResource) setLinksAfterApply(ctx context.Context, hostID string, pl
 	groups, templates := linkedObjects(host)
 	plan.HostGroupIDs, plan.HostGroupNames = finalizeLinks(ctx, plan.HostGroupIDs, plan.HostGroupNames, groups)
 	plan.TemplateIDs, plan.TemplateNames = finalizeLinks(ctx, plan.TemplateIDs, plan.TemplateNames, templates)
+	if plan.VisibleName.IsUnknown() {
+		plan.VisibleName = types.StringValue(visibleName(host))
+	}
 	return nil
 }
 
 // clearUnknownLinks replaces unknown link values by null, so a state can be saved even
 // when the host could not be read back.
 func clearUnknownLinks(plan *hostResourceModel) {
+	if plan.VisibleName.IsUnknown() {
+		plan.VisibleName = types.StringNull()
+	}
 	for _, s := range []*types.Set{&plan.HostGroupIDs, &plan.HostGroupNames, &plan.TemplateIDs, &plan.TemplateNames} {
 		if s.IsUnknown() {
 			*s = types.SetNull(types.StringType)
@@ -339,12 +364,7 @@ func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	}
 
 	state.Name = types.StringValue(host.Host)
-	// Without a visible name, Zabbix reports the technical name: keep visible_name unset then.
-	if state.VisibleName.IsNull() && host.Name == host.Host {
-		state.VisibleName = types.StringNull()
-	} else {
-		state.VisibleName = nullOrString(host.Name)
-	}
+	state.VisibleName = types.StringValue(visibleName(host))
 	state.Description = types.StringValue(host.Description)
 	state.Enabled = types.BoolValue(zabbix.StatusToEnabled(host.Status))
 	state.Interfaces = flattenInterfaces(host.Interfaces)

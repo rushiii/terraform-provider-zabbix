@@ -105,7 +105,7 @@ resource "zabbix_host" "switch_snmp_v2" {
 - `tags` (Map of String) Host tags as `tag => value`. When not set, the host's tags are left unchanged (tags added in the Zabbix UI or by discovery are kept); `tags = {}` removes them all.
 - `template_ids` (Set of String) Template IDs to link. Computed from `template_names` when not set.
 - `template_names` (Set of String) Template names to link (technical or visible name), resolved to IDs at apply time. Computed from `template_ids` when not set.
-- `visible_name` (String) Display name (`name`) in Zabbix. When not set, Zabbix shows the technical name.
+- `visible_name` (String) Display name (`name`) in Zabbix. When not set, Zabbix shows the technical name, and that name is stored in this attribute (no change is planned). Removing `visible_name` from the configuration does not reset it in Zabbix: set it to the technical name instead.
 
 ## Important rules
 
