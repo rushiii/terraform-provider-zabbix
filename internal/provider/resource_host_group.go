@@ -83,6 +83,10 @@ func (r *hostGroupResource) Create(ctx context.Context, req resource.CreateReque
 }
 
 func (r *hostGroupResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state hostGroupResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {

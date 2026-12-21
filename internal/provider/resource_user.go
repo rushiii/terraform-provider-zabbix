@@ -124,6 +124,10 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 }
 
 func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state userResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -143,11 +147,16 @@ func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	if u.RoleID != "" {
 		state.RoleID = types.StringValue(u.RoleID)
 	}
-	state.Email = types.StringNull()
-	for _, m := range u.Medias {
-		if m.MediaTypeID == "1" {
-			state.Email = types.StringValue(string(m.SendTo))
-			break
+	// The email is only managed when configured (or on import): medias added in the Zabbix UI
+	// to a user without `email` are left alone.
+	importing := state.Username.IsNull()
+	if !state.Email.IsNull() || importing {
+		state.Email = types.StringNull()
+		for _, m := range u.Medias {
+			if m.MediaTypeID == "1" {
+				state.Email = types.StringValue(string(m.SendTo))
+				break
+			}
 		}
 	}
 	groupIDs := make([]string, 0, len(u.Usrgrps))
@@ -178,6 +187,8 @@ func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		UserGrpIDs: groupIDs,
 		RoleID:     plan.RoleID.ValueString(),
 		Email:      plan.Email.ValueString(),
+		// Email removed from the configuration: remove it in Zabbix too.
+		ClearEmail: plan.Email.IsNull() && !state.Email.IsNull(),
 	}
 	if !plan.Password.IsNull() && plan.Password.ValueString() != "" {
 		reqUpdate.Password = plan.Password.ValueString()

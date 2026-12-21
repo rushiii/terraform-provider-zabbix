@@ -19,6 +19,7 @@ import (
 
 var (
 	_ resource.Resource                = &itemResource{}
+	_ resource.ResourceWithModifyPlan  = &itemResource{}
 	_ resource.ResourceWithConfigure   = &itemResource{}
 	_ resource.ResourceWithImportState = &itemResource{}
 )
@@ -102,8 +103,7 @@ func (r *itemResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"delay": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				Default:             stringdefault.StaticString("10m"),
-				MarkdownDescription: "Update interval (e.g. 10m, 60s).",
+				MarkdownDescription: "Update interval (e.g. 10m, 60s). Default: `10m`, or `0` for item types without an interval (trapper, SNMP trap, dependent).",
 			},
 			"history": schema.StringAttribute{
 				Optional:            true,
@@ -114,8 +114,7 @@ func (r *itemResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"trends": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				Default:             stringdefault.StaticString("365d"),
-				MarkdownDescription: "Trends storage period (e.g. 365d).",
+				MarkdownDescription: "Trends storage period (e.g. 365d). Default: `365d` for numeric values (value_type 0 and 3), `0` otherwise (Zabbix keeps no trends for text, character and log values).",
 			},
 			"delay_flex": schema.StringAttribute{
 				Optional:            true,
@@ -129,6 +128,45 @@ func (r *itemResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			},
 		},
 	}
+}
+
+// ModifyPlan sets the default delay and trends from the item type and value type when they are
+// not configured. Existing items keep the values in their state.
+func (r *itemResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	var cfg, plan, state itemResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	creating := req.State.Raw.IsNull()
+	if !creating {
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if cfg.Delay.IsNull() {
+		switch {
+		case !creating && plan.Type.Equal(state.Type):
+			plan.Delay = state.Delay
+		case !plan.Type.IsUnknown():
+			plan.Delay = types.StringValue(zabbix.ItemDefaultDelay(int(plan.Type.ValueInt64())))
+		default:
+			plan.Delay = types.StringUnknown()
+		}
+	}
+	if cfg.Trends.IsNull() {
+		switch {
+		case !creating && plan.ValueType.Equal(state.ValueType):
+			plan.Trends = state.Trends
+		case !plan.ValueType.IsUnknown():
+			plan.Trends = types.StringValue(zabbix.ItemDefaultTrends(int(plan.ValueType.ValueInt64())))
+		default:
+			plan.Trends = types.StringUnknown()
+		}
+	}
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 func (r *itemResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -150,6 +188,7 @@ func (r *itemResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
+	fillItemDefaults(&plan)
 	zreq := zabbix.ItemCreateRequest{
 		HostID:    plan.HostID.ValueString(),
 		Name:      plan.Name.ValueString(),
@@ -176,6 +215,10 @@ func (r *itemResource) Create(ctx context.Context, req resource.CreateRequest, r
 }
 
 func (r *itemResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state itemResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -236,6 +279,7 @@ func (r *itemResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
+	fillItemDefaults(&plan)
 	zreq := zabbix.ItemCreateRequest{
 		HostID:    plan.HostID.ValueString(),
 		Name:      plan.Name.ValueString(),
@@ -274,6 +318,17 @@ func (r *itemResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 
 func (r *itemResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// fillItemDefaults sets the default delay and trends when they were still unknown at plan time
+// (type or value type not known yet).
+func fillItemDefaults(plan *itemResourceModel) {
+	if plan.Delay.IsUnknown() || plan.Delay.IsNull() {
+		plan.Delay = types.StringValue(zabbix.ItemDefaultDelay(int(plan.Type.ValueInt64())))
+	}
+	if plan.Trends.IsUnknown() || plan.Trends.IsNull() {
+		plan.Trends = types.StringValue(zabbix.ItemDefaultTrends(int(plan.ValueType.ValueInt64())))
+	}
 }
 
 func isNumericOIDString(value string) bool {

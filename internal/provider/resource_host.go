@@ -158,9 +158,9 @@ func (r *hostResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 							Optional: true,
 						},
 						"port": schema.StringAttribute{
-							Optional: true,
-							Computed: true,
-							Default:  stringdefault.StaticString("10050"),
+							Optional:            true,
+							Computed:            true,
+							MarkdownDescription: "Port: a number or a user macro. Default by type: 10050 (agent), 161 (SNMP), 623 (IPMI), 12345 (JMX).",
 						},
 					},
 					Blocks: map[string]schema.Block{
@@ -236,6 +236,7 @@ func (r *hostResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	}
 	plan.HostGroupIDs, plan.HostGroupNames = planLinks(ctx, cfg.HostGroupIDs, cfg.HostGroupNames, state.HostGroupIDs, state.HostGroupNames, creating)
 	plan.TemplateIDs, plan.TemplateNames = planLinks(ctx, cfg.TemplateIDs, cfg.TemplateNames, state.TemplateIDs, state.TemplateNames, creating)
+	planInterfacePorts(cfg.Interfaces, plan.Interfaces, state.Interfaces)
 	// visible_name not configured: keep the visible name from the state while the technical
 	// name does not change; otherwise it is read back from Zabbix after apply.
 	if cfg.VisibleName.IsNull() {
@@ -339,6 +340,11 @@ func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if plan.Description.IsUnknown() || plan.Description.IsNull() {
 		plan.Description = types.StringValue("")
 	}
+	for i := range plan.Interfaces {
+		if plan.Interfaces[i].Port.IsUnknown() {
+			plan.Interfaces[i].Port = types.StringValue(defaultInterfacePort(int(plan.Interfaces[i].Type.ValueInt64())))
+		}
+	}
 	if err := r.setLinksAfterApply(ctx, hostID, &plan); err != nil {
 		clearUnknownLinks(&plan)
 		resp.Diagnostics.AddError("host.get error after create", err.Error())
@@ -347,6 +353,10 @@ func (r *hostResource) Create(ctx context.Context, req resource.CreateRequest, r
 }
 
 func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state hostResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -367,7 +377,7 @@ func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	state.VisibleName = types.StringValue(visibleName(host))
 	state.Description = types.StringValue(host.Description)
 	state.Enabled = types.BoolValue(zabbix.StatusToEnabled(host.Status))
-	state.Interfaces = flattenInterfaces(host.Interfaces)
+	state.Interfaces = flattenInterfaces(host.Interfaces, state.Interfaces)
 
 	groups, templates := linkedObjects(host)
 	state.HostGroupIDs, state.HostGroupNames = refreshLinks(ctx, state.HostGroupIDs, state.HostGroupNames, groups)
@@ -420,6 +430,11 @@ func (r *hostResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	plan.ID = state.ID
 	if plan.Description.IsUnknown() || plan.Description.IsNull() {
 		plan.Description = state.Description
+	}
+	for i := range plan.Interfaces {
+		if plan.Interfaces[i].Port.IsUnknown() {
+			plan.Interfaces[i].Port = types.StringValue(defaultInterfacePort(int(plan.Interfaces[i].Type.ValueInt64())))
+		}
 	}
 	if err := r.setLinksAfterApply(ctx, state.ID.ValueString(), &plan); err != nil {
 		clearUnknownLinks(&plan)
@@ -642,7 +657,7 @@ func expandInterfaces(interfaces []hostInterfaceModel) ([]zabbix.HostInterface, 
 			continue
 		}
 
-		port := "10050"
+		port := defaultInterfacePort(int(it.Type.ValueInt64()))
 		if !it.Port.IsNull() && !it.Port.IsUnknown() && it.Port.ValueString() != "" {
 			port = it.Port.ValueString()
 			if !isValidPort(port) {
@@ -683,9 +698,13 @@ func expandInterfaces(interfaces []hostInterfaceModel) ([]zabbix.HostInterface, 
 	return out, diags
 }
 
-func flattenInterfaces(interfaces []zabbix.HostInterface) []hostInterfaceModel {
+// flattenInterfaces converts the interfaces read from Zabbix. An SNMP interface configured
+// without a snmp_details block (prior has none) keeps none while Zabbix holds the default details
+// the provider sends for it, so that there is no diff.
+func flattenInterfaces(interfaces []zabbix.HostInterface, prior []hostInterfaceModel) []hostInterfaceModel {
+	defaults := expandSNMPDetails(nil)
 	out := make([]hostInterfaceModel, 0, len(interfaces))
-	for _, it := range interfaces {
+	for i, it := range interfaces {
 		out = append(out, hostInterfaceModel{
 			Type:  types.Int64Value(int64(it.Type)),
 			Main:  types.BoolValue(it.Main == 1),
@@ -694,11 +713,16 @@ func flattenInterfaces(interfaces []zabbix.HostInterface) []hostInterfaceModel {
 			DNS:   nullOrString(it.DNS),
 			Port:  types.StringValue(it.Port),
 		})
-		if it.Type == 2 && it.Details != nil && int(it.Details.Version) != 0 {
-			out[len(out)-1].SNMPDetails = &hostSNMPDetailsModel{
-				Version:   types.Int64Value(int64(it.Details.Version)),
-				Community: nullOrString(it.Details.Community),
-			}
+		if it.Type != 2 || it.Details == nil || int(it.Details.Version) == 0 {
+			continue
+		}
+		priorHasNoDetails := i < len(prior) && prior[i].Type.ValueInt64() == 2 && prior[i].SNMPDetails == nil
+		if priorHasNoDetails && it.Details.Version == defaults.Version && it.Details.Community == defaults.Community {
+			continue
+		}
+		out[len(out)-1].SNMPDetails = &hostSNMPDetailsModel{
+			Version:   types.Int64Value(int64(it.Details.Version)),
+			Community: nullOrString(it.Details.Community),
 		}
 	}
 	return out
@@ -725,6 +749,39 @@ func expandSNMPDetails(in *hostSNMPDetailsModel) *zabbix.SNMPDetails {
 	return &zabbix.SNMPDetails{
 		Version:   zabbix.FlexIntFrom(version),
 		Community: community,
+	}
+}
+
+// defaultInterfacePort returns the usual port of an interface type, used when none is set.
+func defaultInterfacePort(ifaceType int) string {
+	switch ifaceType {
+	case zabbix.HostInterfaceSNMP:
+		return "161"
+	case zabbix.HostInterfaceIPMI:
+		return "623"
+	case zabbix.HostInterfaceJMX:
+		return "12345"
+	}
+	return "10050"
+}
+
+// planInterfacePorts sets the port of the interfaces configured without one: the port in the
+// state for an existing interface of the same type (so that existing hosts keep their port),
+// otherwise the default port of the interface type.
+func planInterfacePorts(cfg, plan, state []hostInterfaceModel) {
+	for i := range plan {
+		if i >= len(cfg) || !cfg[i].Port.IsNull() {
+			continue
+		}
+		if i < len(state) && state[i].Type.Equal(plan[i].Type) && !state[i].Port.IsNull() && !state[i].Port.IsUnknown() {
+			plan[i].Port = state[i].Port
+			continue
+		}
+		if plan[i].Type.IsUnknown() {
+			plan[i].Port = types.StringUnknown()
+			continue
+		}
+		plan[i].Port = types.StringValue(defaultInterfacePort(int(plan[i].Type.ValueInt64())))
 	}
 }
 

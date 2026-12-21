@@ -122,7 +122,7 @@ resource "zabbix_host" "switch_snmp_v2" {
 - When `interfaces.use_ip = true`, `ip` is required.
 - When `interfaces.use_ip = false`, `dns` is required.
 - If `interfaces.type = 2` (SNMP), only version `2` is currently supported.
-- If `snmp_details` is omitted on an SNMP interface, defaults are:
+- If `snmp_details` is omitted on an SNMP interface (no diff is shown for it), defaults are:
   - `version = 2`
   - `community = "{$SNMP_COMMUNITY}"`
 
@@ -138,7 +138,7 @@ Optional:
 - `use_ip` (Boolean) Use IP (`true`) or DNS (`false`). Default: `true`.
 - `ip` (String) IP address (required when `use_ip = true`).
 - `dns` (String) DNS name (required when `use_ip = false`).
-- `port` (String) Destination port: a number or a user macro such as `"{$AGENT.PORT}"`. Default: `"10050"`.
+- `port` (String) Destination port: a number or a user macro such as `"{$AGENT.PORT}"`. Default by interface type: `10050` (agent), `161` (SNMP), `623` (IPMI), `12345` (JMX). An existing interface keeps the port in the state: interfaces created by versions before 1.5.0 without `port` got `10050` whatever their type; set `port` explicitly to change it.
 - `snmp_details` (Block) SNMP details.
 
 ### Nested Schema for `interfaces.snmp_details`
@@ -173,7 +173,8 @@ tofu import zabbix_host.name 12345
 
 ## Notes
 
-- Interfaces are sent with `host.create` / `host.update` (existing interfaces are updated in
-  place). Zabbix 8.0 no longer allows managing interfaces with `hostinterface.*` methods.
+- Interfaces are sent with `host.create` / `host.update`. Existing interfaces are updated in
+  place, matched by type and address first, so changing the main interface keeps items linked
+  to the same address. Zabbix 8.0 no longer allows managing interfaces with `hostinterface.*` methods.
 - In practice, Zabbix usually requires at least one valid interface
   for a monitorable host.

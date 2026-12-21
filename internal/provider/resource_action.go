@@ -154,6 +154,10 @@ func (r *actionResource) Create(ctx context.Context, req resource.CreateRequest,
 }
 
 func (r *actionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state actionResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -207,11 +211,7 @@ func (r *actionResource) Read(ctx context.Context, req resource.ReadRequest, res
 		}
 	}
 	state.UserGroupIDs, _ = types.SetValueFrom(ctx, types.StringType, groupIDs)
-	if len(userIDs) > 0 {
-		state.UserIDs, _ = types.SetValueFrom(ctx, types.StringType, userIDs)
-	} else {
-		state.UserIDs = types.SetNull(types.StringType)
-	}
+	state.UserIDs = optionalSetFromAPI(ctx, state.UserIDs, userIDs)
 
 	// Rebuild host_group_ids and trigger_name_like from conditions (type 0 = host group, 2/3 = trigger name).
 	conds := action.Conditions
@@ -233,16 +233,8 @@ func (r *actionResource) Read(ctx context.Context, req resource.ReadRequest, res
 			}
 		}
 	}
-	if len(hostGroupIDs) > 0 {
-		state.HostGroupIDs, _ = types.SetValueFrom(ctx, types.StringType, hostGroupIDs)
-	} else {
-		state.HostGroupIDs = types.SetNull(types.StringType)
-	}
-	if len(triggerNameLike) > 0 {
-		state.TriggerNameLike, _ = types.SetValueFrom(ctx, types.StringType, triggerNameLike)
-	} else {
-		state.TriggerNameLike = types.SetNull(types.StringType)
-	}
+	state.HostGroupIDs = optionalSetFromAPI(ctx, state.HostGroupIDs, hostGroupIDs)
+	state.TriggerNameLike = optionalSetFromAPI(ctx, state.TriggerNameLike, triggerNameLike)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -298,6 +290,16 @@ func (r *actionResource) Delete(ctx context.Context, req resource.DeleteRequest,
 
 func (r *actionResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// optionalSetFromAPI returns the values read from Zabbix for an optional set attribute. With no
+// values it returns null, or an empty set when the attribute was configured as an empty set, so
+// that `[]` in the configuration does not produce a diff.
+func optionalSetFromAPI(ctx context.Context, prior types.Set, values []string) types.Set {
+	if len(values) == 0 && (prior.IsNull() || prior.IsUnknown()) {
+		return types.SetNull(types.StringType)
+	}
+	return stringSetValue(ctx, values)
 }
 
 // normalizeActionMessage rend le message canonique pour éviter la dérive avec le heredoc Terraform :

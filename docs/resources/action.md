@@ -58,7 +58,8 @@ resource "zabbix_action" "lamp" {
 Each host group and each trigger name pattern is one condition. When there is more than
 one condition, they are combined with **OR**: the action fires for any problem on a host of
 one of the groups, **or** for any trigger whose name contains one of the patterns. Without
-any condition, the action fires for every trigger problem.
+any condition (neither `host_group_ids` nor `trigger_name_like`), the action fires for every
+trigger problem.
 
 ## Message
 

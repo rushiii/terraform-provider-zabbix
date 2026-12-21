@@ -7,9 +7,9 @@ import (
 
 	"github.com/rushiii/terraform-provider-zabbix/internal/zabbix"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	pschema "github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -85,8 +85,10 @@ func (p *zabbixProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		return
 	}
 
-	resp.Diagnostics.Append(checkKnown(cfg)...)
-	if resp.Diagnostics.HasError() {
+	// Part of the configuration is not known yet (e.g. a token read from a resource created in
+	// the same apply): configure nothing for now. Planning still works, existing resources keep
+	// their state, and the provider is configured again with the known values at apply time.
+	if !configKnown(cfg) {
 		return
 	}
 
@@ -125,12 +127,17 @@ func (p *zabbixProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	resp.DataSourceData = data
 }
 
-func checkKnown(cfg providerModel) diag.Diagnostics {
-	var diags diag.Diagnostics
-	if cfg.URL.IsUnknown() {
-		diags.AddAttributeError(path.Root("url"), "Unknown value", "`url` must be known at plan time.")
+// providerNotConfigured explains why a data source cannot be read yet.
+const providerNotConfigured = "The provider configuration (url, api_token, username or password) is not known yet, " +
+	"for example because it comes from a resource created in the same apply. Data sources need a known configuration."
+
+func configKnown(cfg providerModel) bool {
+	for _, v := range []attr.Value{cfg.URL, cfg.APIToken, cfg.Username, cfg.Password, cfg.TimeoutSeconds, cfg.InsecureSkipTLS} {
+		if v.IsUnknown() {
+			return false
+		}
 	}
-	return diags
+	return true
 }
 
 func buildAuth(cfg providerModel) (zabbix.Auth, diag.Diagnostics) {
@@ -171,6 +178,7 @@ func (p *zabbixProvider) DataSources(_ context.Context) []func() datasource.Data
 	return []func() datasource.DataSource{
 		NewUserGroupDataSource,
 		NewHostDataSource,
+		NewTemplateGroupDataSource,
 	}
 }
 
@@ -186,5 +194,6 @@ func (p *zabbixProvider) Resources(_ context.Context) []func() resource.Resource
 		NewUserResource,
 		NewHostTriggerStatusResource,
 		NewHostGroupMembershipResource,
+		NewTemplateGroupResource,
 	}
 }

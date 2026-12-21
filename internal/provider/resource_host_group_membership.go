@@ -110,6 +110,10 @@ func (r *hostGroupMembershipResource) Create(ctx context.Context, req resource.C
 }
 
 func (r *hostGroupMembershipResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		// Provider configuration not known yet: keep the current state.
+		return
+	}
 	var state hostGroupMembershipResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
@@ -132,14 +136,15 @@ func (r *hostGroupMembershipResource) Read(ctx context.Context, req resource.Rea
 	}
 
 	// Only the managed hosts are tracked: other hosts of the group are none of this resource's
-	// business. On import (no hosts in state yet), all hosts of the group are taken.
+	// business. On import (host_ids still null), all hosts of the group are taken. An empty set
+	// (all managed hosts gone) stays empty: other hosts must never become managed.
 	managed, _ := knownStrings(ctx, state.HostIDs)
 	present := map[string]bool{}
 	for _, id := range inGroup {
 		present[id] = true
 	}
 	hostIDs := inGroup
-	if len(managed) > 0 {
+	if !state.HostIDs.IsNull() {
 		hostIDs = make([]string, 0, len(managed))
 		for _, id := range managed {
 			if present[id] {

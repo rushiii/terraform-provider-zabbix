@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.5.0
+
+### New
+
+- Resource `zabbix_template_group` and data source `zabbix_template_group` (Zabbix 6.2+):
+  templates must be in template groups, and the provider could only create host groups.
+
+### Bug fixes
+
+- `zabbix_item`: items of type Zabbix agent, IPMI, JMX and SNMP trap on a host failed with
+  `the parameter "interfaceid" is missing`; they now use the host's interface of that type.
+- `zabbix_item`: trapper, SNMP trap and dependent items failed with `/1/delay: value must be 0`;
+  `delay` now defaults to `0` for them (`10m` otherwise).
+- `zabbix_item`: character, log and text items failed with `/1/trends: value must be 0`;
+  `trends` now defaults to `0` for them (`365d` for numeric values).
+- `zabbix_item`: removing `units` clears them in Zabbix (no perpetual diff).
+- `zabbix_action`: an action without `host_group_ids` nor `trigger_name_like` failed with
+  `conditions/1/value: cannot be empty`; it is now created without conditions.
+- `zabbix_action`: `user_ids`, `host_group_ids` or `trigger_name_like` set to `[]` no longer
+  produce a perpetual diff.
+- `zabbix_host`: an SNMP interface without `snmp_details` no longer produces a perpetual diff.
+- `zabbix_host`: interfaces without `port` default to the port of their type (161 SNMP, 623 IPMI,
+  12345 JMX, 10050 agent) instead of 10050 for all. Existing interfaces keep their port.
+- `zabbix_host`: existing interfaces are matched by type and address on update, so changing the
+  main interface no longer fails or moves items to another address.
+- `zabbix_user`: removing `email` removes it in Zabbix; an email added in the Zabbix UI to a user
+  without `email` is left alone.
+- `zabbix_user_group`: read permissions changed in the Zabbix UI show up as a diff, are imported,
+  and removing `host_group_read_ids` removes them.
+- `zabbix_host_group_membership`: when all managed hosts left the group, other hosts of the group
+  were taken over on a later refresh, then removed from the group.
+- Provider: a configuration (`url`, `api_token`, `username`, `password`) coming from a resource
+  created in the same apply no longer fails with "Invalid authentication" at plan time.
+- Security: SNMP communities were written to the debug logs (`TF_LOG=DEBUG`); the host request
+  logging is removed.
+
 ## 1.4.1
 
 ### Bug fixes
