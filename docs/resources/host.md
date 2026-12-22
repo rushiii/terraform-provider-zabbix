@@ -173,6 +173,7 @@ tofu import zabbix_host.name 12345
 
 ## Notes
 
+- The order of the `interfaces` blocks is kept: an interface can be added anywhere in the list.
 - Interfaces are sent with `host.create` / `host.update`. Existing interfaces are updated in
   place, matched by type and address first, so changing the main interface keeps items linked
   to the same address. Zabbix 8.0 no longer allows managing interfaces with `hostinterface.*` methods.

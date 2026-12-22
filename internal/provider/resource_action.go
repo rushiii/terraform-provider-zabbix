@@ -213,7 +213,8 @@ func (r *actionResource) Read(ctx context.Context, req resource.ReadRequest, res
 	state.UserGroupIDs, _ = types.SetValueFrom(ctx, types.StringType, groupIDs)
 	state.UserIDs = optionalSetFromAPI(ctx, state.UserIDs, userIDs)
 
-	// Rebuild host_group_ids and trigger_name_like from conditions (type 0 = host group, 2/3 = trigger name).
+	// Rebuild host_group_ids and trigger_name_like from conditions (type 0 = host group, 3 = trigger
+	// name). Other condition types (e.g. 2 = a given trigger) are not managed by this resource.
 	conds := action.Conditions
 	if action.Filter != nil && len(action.Filter.Conditions) > 0 {
 		conds = action.Filter.Conditions
@@ -227,7 +228,7 @@ func (r *actionResource) Read(ctx context.Context, req resource.ReadRequest, res
 			if c.Value != "" {
 				hostGroupIDs = append(hostGroupIDs, c.Value)
 			}
-		case "2", "3":
+		case "3": // trigger name "contains"; type 2 is a trigger ID, not a name pattern
 			if c.Value != "" {
 				triggerNameLike = append(triggerNameLike, c.Value)
 			}

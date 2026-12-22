@@ -17,6 +17,7 @@ var (
 	_ resource.Resource                = &templateResource{}
 	_ resource.ResourceWithConfigure   = &templateResource{}
 	_ resource.ResourceWithImportState = &templateResource{}
+	_ resource.ResourceWithModifyPlan  = &templateResource{}
 )
 
 type templateResource struct {
@@ -71,6 +72,27 @@ func (r *templateResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			},
 		},
 	}
+}
+
+// ModifyPlan keeps the visible name when `name` is not configured: the name from the state (e.g.
+// set in the Zabbix UI) is kept, unless it was the technical name, which it then follows.
+func (r *templateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+	var cfg, plan, state templateResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || !cfg.Name.IsNull() {
+		return
+	}
+	if state.Name.Equal(state.Host) {
+		plan.Name = plan.Host
+	} else {
+		plan.Name = state.Name
+	}
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 func (r *templateResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

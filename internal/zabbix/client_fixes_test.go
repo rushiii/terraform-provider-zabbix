@@ -432,3 +432,20 @@ func TestUserUpdateEmail(t *testing.T) {
 		}
 	}
 }
+
+// Deleting an object that no longer exists returns ErrNotFound; other errors are kept.
+func TestDeleteMissingObject(t *testing.T) {
+	srv, _ := newScriptedServer(t, func(call recordedCall) (any, string) {
+		if call.Method == "host.delete" {
+			return nil, "No permissions to referred object or it does not exist!"
+		}
+		return nil, "Cannot delete host group \"x\": host \"h\" would be left without host group."
+	})
+	c := newTestClient(t, srv.URL, Auth{Method: AuthToken, Token: "t"})
+	if err := c.HostDelete(context.Background(), "999"); !IsNotFound(err) {
+		t.Fatalf("HostDelete on a missing host: err = %v, want ErrNotFound", err)
+	}
+	if err := c.HostGroupDelete(context.Background(), "5"); err == nil || IsNotFound(err) {
+		t.Fatalf("HostGroupDelete: err = %v, want the API error", err)
+	}
+}
