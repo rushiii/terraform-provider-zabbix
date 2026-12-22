@@ -39,7 +39,8 @@ resource "zabbix_template" "custom_icmp" {
 
 ## Behavior
 
-- If `name` is omitted or empty, it defaults to the same value as `host`.
+- If `name` is omitted or empty, it defaults to the same value as `host`. A visible name set
+  later in the Zabbix UI is then kept (it is not reset when the template changes).
 - `host_group_ids` must be existing IDs in Zabbix. On Zabbix 6.2+, a host group ID (from
   `zabbix_host_group`) is refused with `object does not exist`: use a template group.
 

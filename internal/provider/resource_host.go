@@ -377,7 +377,7 @@ func (r *hostResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	state.VisibleName = types.StringValue(visibleName(host))
 	state.Description = types.StringValue(host.Description)
 	state.Enabled = types.BoolValue(zabbix.StatusToEnabled(host.Status))
-	state.Interfaces = flattenInterfaces(host.Interfaces, state.Interfaces)
+	state.Interfaces = flattenInterfaces(orderInterfacesLike(host.Interfaces, state.Interfaces), state.Interfaces)
 
 	groups, templates := linkedObjects(host)
 	state.HostGroupIDs, state.HostGroupNames = refreshLinks(ctx, state.HostGroupIDs, state.HostGroupNames, groups)
@@ -696,6 +696,55 @@ func expandInterfaces(interfaces []hostInterfaceModel) ([]zabbix.HostInterface, 
 	}
 
 	return out, diags
+}
+
+// orderInterfacesLike returns the interfaces read from Zabbix in the order of the prior state, so
+// that a list block configured in any order does not drift (Zabbix returns interfaces by ID, a
+// new interface last). Each prior interface takes the Zabbix interface of the same type with the
+// same address and port, else the same main flag, else the same type; interfaces left over come
+// last, in Zabbix order.
+func orderInterfacesLike(api []zabbix.HostInterface, prior []hostInterfaceModel) []zabbix.HostInterface {
+	if len(prior) == 0 {
+		return api
+	}
+	used := make([]bool, len(api))
+	slots := make([]int, len(prior))
+	for i := range slots {
+		slots[i] = -1
+	}
+	matchers := []func(p hostInterfaceModel, a zabbix.HostInterface) bool{
+		func(p hostInterfaceModel, a zabbix.HostInterface) bool {
+			return p.IP.ValueString() == a.IP && p.DNS.ValueString() == a.DNS && p.Port.ValueString() == a.Port
+		},
+		func(p hostInterfaceModel, a zabbix.HostInterface) bool { return p.Main.ValueBool() == (a.Main == 1) },
+		func(p hostInterfaceModel, a zabbix.HostInterface) bool { return true },
+	}
+	for _, match := range matchers {
+		for i, p := range prior {
+			if slots[i] != -1 {
+				continue
+			}
+			for j, a := range api {
+				if !used[j] && int64(a.Type) == p.Type.ValueInt64() && match(p, a) {
+					slots[i] = j
+					used[j] = true
+					break
+				}
+			}
+		}
+	}
+	out := make([]zabbix.HostInterface, 0, len(api))
+	for _, j := range slots {
+		if j != -1 {
+			out = append(out, api[j])
+		}
+	}
+	for j, a := range api {
+		if !used[j] {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // flattenInterfaces converts the interfaces read from Zabbix. An SNMP interface configured

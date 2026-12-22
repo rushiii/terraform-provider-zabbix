@@ -28,6 +28,17 @@ func IsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)
 }
 
+// deleteResult turns the error Zabbix returns when deleting an object that no longer exists into
+// ErrNotFound, so that destroying a resource deleted outside Terraform succeeds. Zabbix uses the
+// same message when the object exists but the user may not see it.
+func deleteResult(err error) error {
+	var apiErr *apiError
+	if errors.As(err, &apiErr) && strings.Contains(apiErr.Data, "No permissions to referred object or it does not exist") {
+		return fmt.Errorf("%w: %s", ErrNotFound, apiErr.Data)
+	}
+	return err
+}
+
 // FlexInt unmarshals from JSON string or number (Zabbix API may return either).
 type FlexInt int
 
@@ -775,7 +786,7 @@ func (c *Client) HostUpdate(ctx context.Context, hostID string, req HostUpdateRe
 
 func (c *Client) HostDelete(ctx context.Context, hostID string) error {
 	var ignored any
-	return c.callAuth(ctx, "host.delete", []string{hostID}, &ignored)
+	return deleteResult(c.callAuth(ctx, "host.delete", []string{hostID}, &ignored))
 }
 
 type HostGroup struct {
@@ -982,7 +993,7 @@ func (c *Client) TemplateGroupUpdate(ctx context.Context, id, name string) error
 
 func (c *Client) TemplateGroupDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "templategroup.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "templategroup.delete", []string{id}, &ignored))
 }
 
 func (c *Client) HostGroupUpdate(ctx context.Context, id, name string) error {
@@ -992,7 +1003,7 @@ func (c *Client) HostGroupUpdate(ctx context.Context, id, name string) error {
 
 func (c *Client) HostGroupDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "hostgroup.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "hostgroup.delete", []string{id}, &ignored))
 }
 
 type Template struct {
@@ -1145,7 +1156,7 @@ func (c *Client) TemplateUpdate(ctx context.Context, id, host, name string, grou
 
 func (c *Client) TemplateDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "template.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "template.delete", []string{id}, &ignored))
 }
 
 type Trigger struct {
@@ -1273,7 +1284,7 @@ func (c *Client) TriggerSetStatus(ctx context.Context, id string, enabled bool) 
 
 func (c *Client) TriggerDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "trigger.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "trigger.delete", []string{id}, &ignored))
 }
 
 // Item: 0=Zabbix agent, 1=SNMPv1, 2=SNMPv2c, 3=SNMPv3...
@@ -1529,7 +1540,7 @@ func (c *Client) ItemUpdate(ctx context.Context, itemID string, req ItemCreateRe
 
 func (c *Client) ItemDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "item.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "item.delete", []string{id}, &ignored))
 }
 
 func StatusToEnabled(status string) bool {
@@ -1731,7 +1742,7 @@ func (c *Client) ActionUpdate(ctx context.Context, id string, req ActionCreateRe
 
 func (c *Client) ActionDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "action.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "action.delete", []string{id}, &ignored))
 }
 
 // --- User group (for action recipients) ---
@@ -1868,7 +1879,7 @@ func (c *Client) UserGroupUpdate(ctx context.Context, id, name string, hostGroup
 
 func (c *Client) UserGroupDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "usergroup.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "usergroup.delete", []string{id}, &ignored))
 }
 
 // UserCreateRequest for creating a Zabbix user (e.g. for notifications).
@@ -2008,6 +2019,6 @@ func (c *Client) UserUpdate(ctx context.Context, userID string, req UserCreateRe
 
 func (c *Client) UserDelete(ctx context.Context, id string) error {
 	var ignored any
-	return c.callAuth(ctx, "user.delete", []string{id}, &ignored)
+	return deleteResult(c.callAuth(ctx, "user.delete", []string{id}, &ignored))
 }
 

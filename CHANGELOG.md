@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.1
+
+### Bug fixes
+
+- `zabbix_host`: adding an interface in the middle of the `interfaces` list no longer produces a
+  perpetual diff (Zabbix returns interfaces by ID; they are now read back in the configured order).
+- `zabbix_action`: a "Trigger" condition (a trigger ID, added in the UI or present on import) was
+  read as a trigger name pattern into `trigger_name_like`, and the next apply turned it into a
+  "name contains <ID>" condition. Only trigger name conditions are read now.
+- Destroying a resource already deleted in Zabbix (e.g. `tofu destroy -refresh=false`, or deleted
+  between refresh and destroy) no longer fails with "No permissions to referred object or it does
+  not exist!".
+- `zabbix_template`: a visible name set in the Zabbix UI for a template without `name` in the
+  configuration is no longer reset to the technical name when the template changes.
+
 ## 1.5.0
 
 ### New

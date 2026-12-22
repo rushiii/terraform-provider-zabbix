@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"testing"
+
+	"github.com/rushiii/terraform-provider-zabbix/internal/zabbix"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -193,5 +196,31 @@ func TestConfigKnown(t *testing.T) {
 	cfg.Password = types.StringUnknown()
 	if configKnown(cfg) {
 		t.Fatal("unknown password not detected")
+	}
+}
+
+func TestOrderInterfacesLike(t *testing.T) {
+	prior := []hostInterfaceModel{
+		{Type: types.Int64Value(1), Main: types.BoolValue(true), IP: types.StringValue("10.0.0.1"), Port: types.StringValue("10050")},
+		{Type: types.Int64Value(2), Main: types.BoolValue(true), IP: types.StringValue("10.0.0.9"), Port: types.StringValue("161")},
+		{Type: types.Int64Value(1), Main: types.BoolValue(false), IP: types.StringValue("10.0.0.2"), Port: types.StringValue("10050")},
+	}
+	// Zabbix order: by interface ID, the SNMP interface inserted in the middle comes last.
+	api := []zabbix.HostInterface{
+		{InterfaceID: "1", Type: 1, Main: 1, IP: "10.0.0.1", Port: "10050"},
+		{InterfaceID: "2", Type: 1, Main: 0, IP: "10.0.0.2", Port: "10050"},
+		{InterfaceID: "3", Type: 2, Main: 1, IP: "10.0.0.9", Port: "161"},
+		{InterfaceID: "4", Type: 4, Main: 1, IP: "10.0.0.4", Port: "12345"}, // added outside Terraform
+	}
+	var got []string
+	for _, i := range orderInterfacesLike(api, prior) {
+		got = append(got, i.InterfaceID)
+	}
+	if want := []string{"1", "3", "2", "4"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	// No prior state (import): Zabbix order.
+	if out := orderInterfacesLike(api, nil); out[2].InterfaceID != "3" {
+		t.Fatalf("import order changed: %v", out)
 	}
 }

@@ -61,6 +61,10 @@ one of the groups, **or** for any trigger whose name contains one of the pattern
 any condition (neither `host_group_ids` nor `trigger_name_like`), the action fires for every
 trigger problem.
 
+Only host group conditions and trigger name ("contains") conditions are managed. Other
+conditions, for example a given trigger added in the Zabbix UI, are not read into this
+resource and are replaced by the configured ones on the next apply.
+
 ## Message
 
 The message is sent with the configured `subject` and `message`, not the defaults of the
